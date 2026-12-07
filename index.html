@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Skin Aid</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#eef3f2; --ink:#12302c; --muted:#5b726e; --line:#cfdcd9; --card:#fff; --accent:#0f766e; --warn:#b42318; --amber:#a15c07; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:17px/1.55 "Atkinson Hyperlegible", system-ui, sans-serif; }
+  main { max-width:640px; margin:0 auto; padding:24px 16px 56px; }
+  h1 { font-size:28px; margin:0 0 4px; }
+  h2 { font-size:18px; margin:0 0 8px; }
+  p.sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:14px; }
+  label.drop { display:block; border:2px dashed var(--accent); border-radius:10px; padding:28px 12px; text-align:center; cursor:pointer; color:var(--accent); font-weight:700; }
+  label.drop:focus-within { outline:3px solid var(--accent); outline-offset:2px; }
+  input[type=file] { position:absolute; opacity:0; width:1px; height:1px; }
+  #preview { display:none; width:100%; max-height:300px; object-fit:contain; border-radius:8px; margin-top:12px; }
+  textarea, select, input[type=text] { width:100%; font:inherit; padding:10px; border:1px solid var(--line); border-radius:8px; margin-top:6px; }
+  button { font:inherit; font-weight:700; background:var(--accent); color:#fff; border:0; border-radius:8px; padding:12px 18px; width:100%; cursor:pointer; margin-top:12px; }
+  button:disabled { opacity:.6; cursor:wait; }
+  button:focus-visible, a:focus-visible { outline:3px solid var(--ink); outline-offset:2px; }
+  .badge { display:inline-block; padding:4px 10px; border-radius:99px; color:#fff; font-weight:700; font-size:15px; }
+  .home_care { background:var(--accent); } .see_doctor { background:var(--amber); } .emergency { background:var(--warn); }
+  .emergency-box { border:2px solid var(--warn); background:#fff1f0; }
+  ul { margin:6px 0 0; padding-left:20px; }
+  .links a { display:inline-block; margin:6px 8px 0 0; padding:8px 12px; border:1px solid var(--accent); border-radius:8px; color:var(--accent); font-weight:700; text-decoration:none; }
+  .note { color:var(--muted); font-size:14px; }
+  #error { color:var(--warn); font-weight:700; }
+  [hidden] { display:none !important; }
+  /* chat */
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin:8px 0; }
+  button.chip { width:auto; margin:0; background:#fff; color:var(--accent); border:1px solid var(--accent); padding:8px 12px; font-size:15px; text-align:left; }
+  button.chip.active { background:var(--accent); color:#fff; }
+  .chatlog { display:flex; flex-direction:column; gap:8px; margin:10px 0; max-height:360px; overflow-y:auto; }
+  .bubble { padding:10px 12px; border-radius:12px; max-width:88%; white-space:pre-wrap; }
+  .bubble.me { align-self:flex-end; background:var(--accent); color:#fff; }
+  .bubble.ai { align-self:flex-start; background:#eef3f2; border:1px solid var(--line); }
+  .chatrow { display:flex; gap:8px; }
+  .chatrow input { margin-top:0; }
+  .chatrow button { width:auto; margin-top:0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Skin Aid</h1>
+  <p class="sub">Take a photo of a cut, rash, burn or bite. Get first-aid steps and who to see.</p>
+
+  <div class="card">
+    <label class="drop">
+      <span id="dropText">Take or choose a photo</span>
+      <input id="photo" type="file" accept="image/*" capture="environment">
+    </label>
+    <img id="preview" alt="Your photo preview">
+    <label for="note" style="display:block;margin-top:14px">What is happening? (optional)</label>
+    <textarea id="note" rows="2" placeholder="Since when? Itchy? Painful? Any fever?"></textarea>
+    <label for="language" style="display:block;margin-top:12px">Reply language</label>
+    <select id="language">
+      <option>English</option><option>Hindi</option><option>Kannada</option><option>Tamil</option><option>Telugu</option>
+    </select>
+    <button id="go">Check my photo</button>
+    <p id="error" role="alert"></p>
+  </div>
+
+  <section id="result" hidden aria-live="polite"></section>
+
+  <p class="note">This app gives possible causes and first-aid tips only. It is not a medical diagnosis. If you are worried, see a doctor.</p>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let file = null;
+let history = [];        // the whole conversation, so the AI remembers the photo
+let chatLang = 'English';
+let pendingQ = '';       // the question the user tapped
+
+$('photo').addEventListener('change', e => {
+  file = e.target.files[0];
+  if (!file) return;
+  $('preview').src = URL.createObjectURL(file);
+  $('preview').style.display = 'block';
+  $('dropText').textContent = 'Change photo';
+});
+
+function el(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+function listCard(title, items) {
+  const c = el('div', '', 'card');
+  c.appendChild(el('h2', title));
+  const ul = el('ul');
+  items.forEach(t => ul.appendChild(el('li', t)));
+  c.appendChild(ul);
+  return c;
+}
+function link(text, url) {
+  const a = el('a', text);
+  a.href = url; a.target = '_blank'; a.rel = 'noopener';
+  return a;
+}
+function replyText(d) {
+  return d.candidates[0].content.parts.map(p => p.text || '').join('').trim();
+}
+
+// ---------- chat ----------
+function addBubble(who, text) {
+  const b = el('div', text, 'bubble ' + who);
+  $('chatLog').appendChild(b);
+  b.scrollIntoView({ block: 'nearest' });
+  return b;
+}
+
+function chatCard(questions) {
+  const c = el('div', '', 'card');
+  c.appendChild(el('h2', 'Answer the questions or ask more'));
+  if (questions && questions.length) {
+    c.appendChild(el('p', 'Tap a question, then type your answer:', 'note'));
+    const chips = el('div', '', 'chips');
+    questions.forEach(q => {
+      const b = el('button', q, 'chip');
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        pendingQ = q;
+        chips.querySelectorAll('.chip').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        $('chatInput').placeholder = 'Your answer...';
+        $('chatInput').focus();
+      });
+      chips.appendChild(b);
+    });
+    c.appendChild(chips);
+  }
+  const log = el('div', '', 'chatlog'); log.id = 'chatLog';
+  c.appendChild(log);
+  const row = el('div', '', 'chatrow');
+  const input = el('input'); input.type = 'text'; input.id = 'chatInput';
+  input.placeholder = 'Type your answer or ask a question';
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') sendChat(); });
+  const send = el('button', 'Send'); send.type = 'button'; send.id = 'chatSend';
+  send.addEventListener('click', sendChat);
+  row.appendChild(input); row.appendChild(send);
+  c.appendChild(row);
+  return c;
+}
+
+const CHAT_SYSTEM = `You are the follow-up helper of "Skin Aid", a first-aid app used in India.
+You already saw the user's photo and gave a first analysis (see the conversation).
+Now the user answers your questions or asks more. Use their answers to update your advice.
+
+Rules:
+- Reply in plain text only. No markdown, no stars, no bullet symbols. Short, simple sentences. Under 120 words.
+- You are not a doctor. Never give a diagnosis and never name prescription-only medicines or doses.
+- If the answers suggest more risk (for example dirty or rusty object with no recent tetanus shot, spreading redness, pus, fever, heavy bleeding, numbness, a very deep cut), clearly say to see a doctor soon, or to call 108 or 112 if it is an emergency.
+- If the answers sound reassuring, say so calmly and repeat the key first-aid step.
+- If the user asks something unrelated to their health problem, politely bring them back to it.`;
+
+async function sendChat() {
+  const input = $('chatInput');
+  const text = input.value.trim();
+  if (!text) return;
+  const msg = pendingQ ? 'Question you asked: ' + pendingQ + '\nMy answer: ' + text : text;
+  if (pendingQ) addBubble('ai', pendingQ);
+  addBubble('me', text);
+  input.value = '';
+  pendingQ = '';
+  document.querySelectorAll('.chip').forEach(x => x.classList.remove('active'));
+  history.push({ role: 'user', parts: [{ text: msg }] });
+  const wait = addBubble('ai', 'Thinking...');
+  $('chatSend').disabled = true;
+  try {
+    const body = {
+      system_instruction: { parts: [{ text: CHAT_SYSTEM + '\nReply language: ' + chatLang }] },
+      contents: history
+    };
+    const r = await fetch('/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error?.message || 'Request failed');
+    const reply = replyText(d);
+    wait.textContent = reply;
+    history.push({ role: 'model', parts: [{ text: reply }] });
+  } catch (e) {
+    wait.textContent = e.message || 'Something went wrong. Please try again.';
+    history.pop();
+  } finally {
+    $('chatSend').disabled = false;
+  }
+}
+
+// ---------- results ----------
+function render(d) {
+  const box = $('result');
+  box.innerHTML = '';
+  const labels = { home_care: 'Can be treated at home', see_doctor: 'See a doctor', emergency: 'Emergency' };
+
+  const top = el('div', '', 'card' + (d.urgency === 'emergency' ? ' emergency-box' : ''));
+  top.appendChild(el('span', labels[d.urgency] || 'See a doctor', 'badge ' + (d.urgency || 'see_doctor')));
+  top.appendChild(el('p', d.urgency_reason || ''));
+  if (d.urgency === 'emergency') {
+    const p = el('p', '', 'links');
+    p.appendChild(link('Call 108 (ambulance)', 'tel:108'));
+    p.appendChild(link('Call 112 (emergency)', 'tel:112'));
+    top.appendChild(p);
+  }
+  top.appendChild(el('p', d.looks_like || ''));
+  box.appendChild(top);
+
+  if (d.possible_conditions?.length)
+    box.appendChild(listCard('What it could be', d.possible_conditions.map(c => `${c.name} (${c.likelihood})`)));
+  if (d.first_aid?.length) box.appendChild(listCard('What to do now', d.first_aid));
+
+  const help = el('div', '', 'card');
+  help.appendChild(el('h2', 'Get help nearby'));
+  const sp = d.specialist || 'doctor';
+  const links = el('div', '', 'links');
+  links.appendChild(link('Find ' + sp + ' near me', 'https://www.google.com/maps/search/' + encodeURIComponent(sp + ' near me')));
+  links.appendChild(link('Medical stores near me', 'https://www.google.com/maps/search/' + encodeURIComponent('medical store near me')));
+  if (d.urgency !== 'home_care') {
+    links.insertBefore(link('Hospitals near me', 'https://www.google.com/maps/search/' + encodeURIComponent('hospital near me')), links.firstChild);
+  }
+  help.appendChild(links);
+  help.appendChild(el('p', 'Open any place in Google Maps to see its phone number and tap to call.', 'note'));
+  box.appendChild(help);
+
+  if (d.otc_medicines?.length) {
+    const med = el('div', '', 'card');
+    med.appendChild(el('h2', 'Common medicines (no prescription)'));
+    d.otc_medicines.forEach(m => {
+      med.appendChild(el('p', m));
+      const l = el('div', '', 'links');
+      l.appendChild(link('Apollo', 'https://www.apollopharmacy.in/search-medicines/' + encodeURIComponent(m)));
+      l.appendChild(link('PharmEasy', 'https://pharmeasy.in/search/all?name=' + encodeURIComponent(m)));
+      med.appendChild(l);
+    });
+    med.appendChild(el('p', 'Ask a pharmacist before using any medicine, especially if you have allergies.', 'note'));
+    box.appendChild(med);
+  }
+
+  box.appendChild(chatCard(d.follow_up_questions));
+  box.hidden = false;
+  box.scrollIntoView({ behavior: 'smooth' });
+}
+
+const SYSTEM = `You are the photo-analysis engine of a first-aid helper app used in India.
+Look at the photo of a cut, wound, burn, rash, bite or other skin problem.
+You are NOT diagnosing. Give possible conditions only, in simple words.
+
+Reply with ONLY valid JSON, no extra text, in exactly this shape:
+{
+  "looks_like": "one or two plain sentences describing what is visible",
+  "possible_conditions": [{"name": "...", "likelihood": "high|medium|low"}],
+  "urgency": "home_care" | "see_doctor" | "emergency",
+  "urgency_reason": "one short sentence",
+  "first_aid": ["step 1", "step 2"],
+  "specialist": "type of doctor to see, e.g. Dermatologist, General physician",
+  "otc_medicines": ["only common over-the-counter items, e.g. antiseptic cream, cetirizine"],
+  "follow_up_questions": ["question that would help narrow it down"]
+}
+
+Rules:
+- Use "emergency" for heavy bleeding, deep or gaping wounds, large burns, face/lip/throat swelling,
+  signs of a severe allergic reaction, or anything that looks dangerous.
+- Never name prescription-only medicines.
+- If the photo is unclear or not a skin/body problem, say so in "looks_like" and ask for a better photo.
+- Write every text value in the language the user asks for.`;
+
+// Shrinks the photo so it is small enough to send
+async function toBase64(f) {
+  const bmp = await createImageBitmap(f);
+  const scale = Math.min(1, 1280 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85).split(',')[1];
+}
+
+$('go').addEventListener('click', async () => {
+  $('error').textContent = '';
+  if (!file) { $('error').textContent = 'Please add a photo first.'; return; }
+  $('go').disabled = true; $('go').textContent = 'Checking...';
+  try {
+    const data = await toBase64(file);
+    chatLang = $('language').value;
+    const firstTurn = { role: 'user', parts: [
+      { inline_data: { mime_type: 'image/jpeg', data } },
+      { text: 'Language for the reply: ' + chatLang + '\nUser note: ' + ($('note').value || 'none') }
+    ]};
+    const body = {
+      system_instruction: { parts: [{ text: SYSTEM }] },
+      contents: [firstTurn],
+      generationConfig: { responseMimeType: 'application/json' }
+    };
+    const r = await fetch('/analyze', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error?.message || 'Request failed');
+    const raw = replyText(d);
+    const text = raw.replace(/^```(?:json)?|```$/gm, '').trim();
+    const result = JSON.parse(text);
+    history = [firstTurn, { role: 'model', parts: [{ text: raw }] }];   // start a new conversation
+    pendingQ = '';
+    render(result);
+  } catch (e) {
+    $('error').textContent = e.message || 'Something went wrong. Please try again.';
+  } finally {
+    $('go').disabled = false; $('go').textContent = 'Check my photo';
+  }
+});
+</script>
+</body>
+</html>
